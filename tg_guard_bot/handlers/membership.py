@@ -1,0 +1,64 @@
+from __future__ import annotations
+
+import logging
+
+from aiogram import Router
+from aiogram.enums import ChatMemberStatus, ChatType
+from aiogram.filters.chat_member_updated import (
+    ChatMemberUpdatedFilter,
+    JOIN_TRANSITION,
+    LEAVE_TRANSITION,
+)
+from aiogram.types import ChatMemberUpdated
+
+from ..gate import Gate
+from ..registry import Registry
+
+log = logging.getLogger(__name__)
+router = Router(name="membership")
+
+_GROUPS = {ChatType.GROUP, ChatType.SUPERGROUP}
+_PRIVILEGED = {ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.CREATOR}
+
+
+async def _watched(event: ChatMemberUpdated, registry: Registry) -> bool:
+    return event.chat.type in _GROUPS and await registry.allows(event.chat.id)
+
+
+def _joined(member: object) -> bool:
+    """Вернувшийся с прошлым ограничением приходит как restricted, а не member."""
+    status = getattr(member, "status", None)
+    if status == ChatMemberStatus.MEMBER:
+        return True
+    return status == ChatMemberStatus.RESTRICTED and bool(getattr(member, "is_member", False))
+
+
+@router.chat_member(ChatMemberUpdatedFilter(JOIN_TRANSITION))
+async def on_join(event: ChatMemberUpdated, gate: Gate, registry: Registry) -> None:
+    if not await _watched(event, registry):
+        return
+    if not _joined(event.new_chat_member):
+        return
+
+    user = event.new_chat_member.user
+    log.info("вход: %s в %s", user.id, event.chat.id)
+    await gate.on_join(event.chat.id, user)
+
+
+@router.chat_member(ChatMemberUpdatedFilter(LEAVE_TRANSITION))
+async def on_leave(event: ChatMemberUpdated, gate: Gate, registry: Registry) -> None:
+    if not await _watched(event, registry):
+        return
+    await gate.on_leave(event.chat.id, event.new_chat_member.user.id)
+
+
+@router.chat_member()
+async def on_manual_clearance(event: ChatMemberUpdated, gate: Gate, registry: Registry) -> None:
+    """Админ снял ограничение или выдал права сам — карантин закрываем."""
+    if not await _watched(event, registry):
+        return
+
+    status = event.new_chat_member.status
+    was_restricted = event.old_chat_member.status == ChatMemberStatus.RESTRICTED
+    if status in _PRIVILEGED or (status == ChatMemberStatus.MEMBER and was_restricted):
+        await gate.on_verified_elsewhere(event.chat.id, event.new_chat_member.user.id)

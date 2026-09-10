@@ -1,0 +1,16 @@
+services:
+  bot:
+    build: .
+    image: tg-guard-bot:latest
+    container_name: tg-guard-bot
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DB_PATH: /data/guard.sqlite3
+    volumes:
+      - ./data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
