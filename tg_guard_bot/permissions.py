@@ -62,6 +62,3 @@ class DefaultPermissionsCache:
         permissions = chat.permissions or FALLBACK_DEFAULTS
         self._cache[chat_id] = (now, permissions)
         return permissions
-
-    def invalidate(self, chat_id: int) -> None:
-        self._cache.pop(chat_id, None)

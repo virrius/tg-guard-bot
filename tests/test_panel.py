@@ -60,13 +60,13 @@ async def env(tmp_path: Path):
     storage = Storage(db_path)
     await storage.open()
     bot = FakeBot()
-    config = make_config(db_path, guarded_chats=frozenset())
+    config = make_config(db_path)
     yield SimpleNamespace(
         bot=bot,
         storage=storage,
         config=config,
         gate=Gate(bot, config, storage),
-        registry=make_registry(bot, storage, config),
+        registry=make_registry(bot, storage),
     )
     await storage.close()
 
@@ -77,22 +77,9 @@ async def test_unknown_chat_is_guarded_out_of_the_box(env) -> None:
 
 
 @pytest.mark.asyncio
-async def test_env_allowlist_still_wins(tmp_path: Path) -> None:
-    storage = Storage(tmp_path / "allowlist.sqlite3")
-    await storage.open()
-    bot = FakeBot()
-    config = make_config(tmp_path / "allowlist.sqlite3")  # guarded_chats = {CHAT_ID}
-    registry = make_registry(bot, storage, config)
-
-    assert await registry.allows(CHAT_ID) is True
-    assert await registry.allows(OTHER_CHAT_ID) is False
-    await storage.close()
-
-
-@pytest.mark.asyncio
 async def test_adding_bot_registers_chat_and_writes_to_adder(env) -> None:
     await on_bot_membership(
-        FakeMembership(ChatMemberStatus.ADMINISTRATOR), env.bot, env.registry, env.config
+        FakeMembership(ChatMemberStatus.ADMINISTRATOR), env.bot, env.registry
     )
 
     entry = await env.registry.entry(CHAT_ID)
@@ -111,7 +98,7 @@ async def test_removing_bot_forgets_chat_and_clears_quarantine(env) -> None:
     assert await env.storage.get(CHAT_ID, 777) is not None
 
     await on_bot_membership(
-        FakeMembership(ChatMemberStatus.KICKED), env.bot, env.registry, env.config
+        FakeMembership(ChatMemberStatus.KICKED), env.bot, env.registry
     )
 
     assert await env.registry.entry(CHAT_ID) is None
@@ -119,28 +106,9 @@ async def test_removing_bot_forgets_chat_and_clears_quarantine(env) -> None:
 
 
 @pytest.mark.asyncio
-async def test_stranger_cannot_plug_the_bot_into_a_group_when_owners_are_set(tmp_path: Path) -> None:
-    storage = Storage(tmp_path / "owners.sqlite3")
-    await storage.open()
-    bot = FakeBot()
-    config = make_config(
-        tmp_path / "owners.sqlite3", guarded_chats=frozenset(), owner_ids=frozenset({ADDER_ID})
-    )
-    registry = make_registry(bot, storage, config)
-
-    await on_bot_membership(
-        FakeMembership(ChatMemberStatus.ADMINISTRATOR, actor_id=STRANGER_ID), bot, registry, config
-    )
-
-    assert "leave_chat" in bot.names()
-    assert await registry.entry(CHAT_ID) is None
-    await storage.close()
-
-
-@pytest.mark.asyncio
 async def test_disabling_a_chat_stops_the_gate_and_releases_pending(env) -> None:
     await on_bot_membership(
-        FakeMembership(ChatMemberStatus.ADMINISTRATOR), env.bot, env.registry, env.config
+        FakeMembership(ChatMemberStatus.ADMINISTRATOR), env.bot, env.registry
     )
     await env.gate.on_join(CHAT_ID, user())
     assert await env.storage.get(CHAT_ID, 777) is not None
@@ -234,7 +202,7 @@ async def test_re_adding_the_bot_keeps_the_switch_off(env) -> None:
     await env.registry.set_flag(CHAT_ID, "enabled", False)
 
     await on_bot_membership(
-        FakeMembership(ChatMemberStatus.ADMINISTRATOR), env.bot, env.registry, env.config
+        FakeMembership(ChatMemberStatus.ADMINISTRATOR), env.bot, env.registry
     )
 
     entry = await env.registry.entry(CHAT_ID)
@@ -301,7 +269,7 @@ async def test_notice_flags_survive_re_adding_the_bot(env) -> None:
     await env.registry.set_flag(CHAT_ID, "hide_leave", False)
 
     await on_bot_membership(
-        FakeMembership(ChatMemberStatus.ADMINISTRATOR), env.bot, env.registry, env.config
+        FakeMembership(ChatMemberStatus.ADMINISTRATOR), env.bot, env.registry
     )
 
     entry = await env.registry.entry(CHAT_ID)

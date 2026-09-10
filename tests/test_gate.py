@@ -79,17 +79,10 @@ class FakeBot:
 def make_config(db_path: Path, **overrides: object) -> Config:
     values: dict[str, object] = {
         "token": "test",
-        "guarded_chats": frozenset({CHAT_ID}),
-        "owner_ids": frozenset(),
         "admin_log_chat_id": None,
         "captcha_timeout": 300,
         "max_attempts": 1,
         "ban_after_failures": 3,
-        "strike_ttl_seconds": 7 * 24 * 3600,
-        "mute_fallback_seconds": 3600,
-        "unverified_tag": "не проверен",
-        "hide_join_messages": True,
-        "hide_leave_messages": True,
         "db_path": db_path,
         "log_level": "INFO",
     }
@@ -97,8 +90,8 @@ def make_config(db_path: Path, **overrides: object) -> Config:
     return Config(**values)  # type: ignore[arg-type]
 
 
-def make_registry(bot: FakeBot, storage: Storage, config: Config) -> Registry:
-    return Registry(bot, config, storage)  # type: ignore[arg-type]
+def make_registry(bot: FakeBot, storage: Storage) -> Registry:
+    return Registry(bot, storage)  # type: ignore[arg-type]
 
 
 @pytest.fixture

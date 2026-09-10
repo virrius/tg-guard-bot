@@ -28,6 +28,10 @@ SERVICE_USER_IDS = frozenset({777000, 136817688, 1087968824})
 RECENT_WINDOW_SECONDS = 30.0
 RECENT_LIMIT = 500
 
+# Ручки, которые никто не крутит.
+STRIKE_TTL_SECONDS = 7 * 24 * 3600
+MUTE_FALLBACK_SECONDS = 3600
+
 
 def mention(user: User) -> str:
     return f'<a href="tg://user?id={user.id}">{html.escape(user.full_name)}</a>'
@@ -68,7 +72,6 @@ class Gate:
             return
 
         await self._purge_recent(chat_id, user.id)
-        await self._set_tag(chat_id, user.id, self._config.unverified_tag)
         await self._send_challenge(chat_id, user, challenge)
 
     def remember(self, chat_id: int, user_id: int, message_id: int) -> None:
@@ -132,16 +135,9 @@ class Gate:
             return
         await self._cleanup_message(pending)
         await self._storage.drop(chat_id, user_id)
-        await self._set_tag(chat_id, user_id, None)
 
     async def is_pending(self, chat_id: int, user_id: int) -> bool:
         return await self._storage.get(chat_id, user_id) is not None
-
-    async def release(self, chat_id: int, user_id: int) -> None:
-        """Снять карантин и вернуть права, не считая это ни успехом, ни провалом."""
-        pending = await self._storage.get(chat_id, user_id)
-        if pending is not None:
-            await self._restore(pending)
 
     async def release_all(self, chat_id: int) -> int:
         """Гейт для чата выключили — выпускаем всех, кто застрял на капче."""
@@ -162,7 +158,6 @@ class Gate:
         await self._cleanup_message(pending)
         await self._storage.drop(pending.chat_id, pending.user_id)
         await self._storage.reset_strikes(pending.chat_id, pending.user_id)
-        await self._set_tag(pending.chat_id, pending.user_id, None)
 
         permissions = await self._defaults.get(pending.chat_id)
         try:
@@ -185,7 +180,7 @@ class Gate:
         await self._storage.drop(pending.chat_id, pending.user_id)
 
         strikes = await self._storage.add_strike(
-            pending.chat_id, pending.user_id, self._config.strike_ttl_seconds
+            pending.chat_id, pending.user_id, STRIKE_TTL_SECONDS
         )
         banned = strikes >= self._config.ban_after_failures
 
@@ -226,7 +221,7 @@ class Gate:
             return False
 
     async def _mute(self, chat_id: int, user_id: int) -> bool:
-        until = int(time.time()) + self._config.mute_fallback_seconds
+        until = int(time.time()) + MUTE_FALLBACK_SECONDS
         try:
             await self._bot.restrict_chat_member(
                 chat_id=chat_id,
@@ -257,14 +252,6 @@ class Gate:
             await self._bot.ban_chat_member(chat_id=chat_id, user_id=user_id)
         except TelegramAPIError as error:
             log.warning("не удалось забанить %s в %s: %s", user_id, chat_id, error)
-
-    async def _set_tag(self, chat_id: int, user_id: int, tag: str | None) -> None:
-        if not self._config.unverified_tag:
-            return
-        try:
-            await self._bot.set_chat_member_tag(chat_id=chat_id, user_id=user_id, tag=tag)
-        except TelegramAPIError as error:
-            log.debug("метка участника недоступна (%s): %s", chat_id, error)
 
     async def _send_challenge(self, chat_id: int, user: User, challenge: Challenge) -> None:
         minutes = max(1, self._config.captcha_timeout // 60)

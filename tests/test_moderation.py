@@ -52,7 +52,7 @@ async def guard(tmp_path: Path):
     await storage.open()
     bot = FakeBot()
     config = make_config(db_path)
-    yield Gate(bot, config, storage), bot, storage, make_registry(bot, storage, config)
+    yield Gate(bot, config, storage), bot, storage, make_registry(bot, storage)
     await storage.close()
 
 
@@ -163,7 +163,7 @@ async def test_kick_notice_from_the_bot_is_hidden(guard) -> None:
         left_chat_member=user(),
     )
 
-    await hide_service_notice(message, bot, registry, make_config(Path("unused")))
+    await hide_service_notice(message, bot, registry)
 
     assert message.deleted is True
 
@@ -174,12 +174,12 @@ async def test_leave_notice_follows_the_setting(guard) -> None:
     await storage.remember_chat(CHAT_ID, "Комментарии", hide_leave=False)
 
     kept = FakeMessage(from_user=user(), left_chat_member=user())
-    await hide_service_notice(kept, bot, registry, make_config(Path("unused")))
+    await hide_service_notice(kept, bot, registry)
     assert kept.deleted is False
 
     await registry.set_flag(CHAT_ID, "hide_leave", True)
     hidden = FakeMessage(from_user=user(), left_chat_member=user())
-    await hide_service_notice(hidden, bot, registry, make_config(Path("unused")))
+    await hide_service_notice(hidden, bot, registry)
     assert hidden.deleted is True
 
 
@@ -192,7 +192,7 @@ async def test_own_kick_notice_is_hidden_even_when_leaves_are_visible(guard) -> 
         from_user=User(id=bot.id, is_bot=True, first_name="guardBot"),
         left_chat_member=user(),
     )
-    await hide_service_notice(message, bot, registry, make_config(Path("unused")))
+    await hide_service_notice(message, bot, registry)
 
     assert message.deleted is True
 
@@ -204,12 +204,12 @@ async def test_join_notice_follows_the_setting(guard) -> None:
     await storage.remember_chat(CHAT_ID, "Комментарии", hide_join=True)
 
     hidden = FakeMessage(from_user=newcomer, new_chat_members=[newcomer])
-    await hide_service_notice(hidden, bot, registry, make_config(Path("unused")))
+    await hide_service_notice(hidden, bot, registry)
     assert hidden.deleted is True
 
     await registry.set_flag(CHAT_ID, "hide_join", False)
     kept = FakeMessage(from_user=newcomer, new_chat_members=[newcomer])
-    await hide_service_notice(kept, bot, registry, make_config(Path("unused")))
+    await hide_service_notice(kept, bot, registry)
     assert kept.deleted is False
 
 

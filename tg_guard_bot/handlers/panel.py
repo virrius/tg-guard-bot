@@ -18,7 +18,6 @@ from aiogram.types import (
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from ..callback import PanelCB
-from ..config import Config
 from ..gate import Gate
 from ..registry import Registry, Rights
 from ..storage import ChatEntry
@@ -116,9 +115,7 @@ async def render(registry: Registry, user_id: int) -> tuple[str, InlineKeyboardM
 
 
 @router.my_chat_member(F.chat.type.in_(GROUPS))
-async def on_bot_membership(
-    event: ChatMemberUpdated, bot: Bot, registry: Registry, config: Config
-) -> None:
+async def on_bot_membership(event: ChatMemberUpdated, bot: Bot, registry: Registry) -> None:
     status = event.new_chat_member.status
     actor = event.from_user
 
@@ -127,11 +124,6 @@ async def on_bot_membership(
         log.info("бота убрали из %s", event.chat.id)
         return
     if status not in PRESENT:
-        return
-
-    if config.owner_ids and (actor is None or not config.owns(actor.id)):
-        log.warning("бота добавили в %s мимо владельцев — выходим", event.chat.id)
-        await registry.leave(event.chat.id)
         return
 
     entry = await registry.remember(

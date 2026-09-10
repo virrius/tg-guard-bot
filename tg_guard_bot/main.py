@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import os
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
@@ -57,8 +56,7 @@ async def run(config: Config) -> None:
     dispatcher = Dispatcher()
     dispatcher.include_router(router)
     dispatcher["gate"] = Gate(bot, config, storage)
-    dispatcher["registry"] = Registry(bot, config, storage)
-    dispatcher["config"] = config
+    dispatcher["registry"] = Registry(bot, storage)
 
     await _publish_commands(bot)
 
@@ -76,7 +74,7 @@ async def run(config: Config) -> None:
 
 
 def main() -> None:
-    config = load_config(os.environ.get("ENV_FILE", ".env"))
+    config = load_config()
     logging.basicConfig(
         level=config.log_level,
         format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",

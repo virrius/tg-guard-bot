@@ -7,7 +7,6 @@ from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message
 
-from ..config import Config
 from ..gate import Gate
 from ..registry import Registry
 
@@ -25,9 +24,7 @@ async def _erase(message: Message) -> None:
 
 
 @router.message(F.left_chat_member | F.new_chat_members, F.chat.type.in_(GROUPS))
-async def hide_service_notice(
-    message: Message, bot: Bot, registry: Registry, config: Config
-) -> None:
+async def hide_service_notice(message: Message, bot: Bot, registry: Registry) -> None:
     """Служебные строки. Свои исключения убираем всегда, остальное — как решила группа."""
     if not await registry.allows(message.chat.id):
         return
@@ -35,11 +32,11 @@ async def hide_service_notice(
     entry = await registry.entry(message.chat.id)
     if message.left_chat_member is not None:
         by_us = message.from_user is not None and message.from_user.id == bot.id
-        hide = entry.hide_leave if entry is not None else config.hide_leave_messages
+        hide = entry is None or entry.hide_leave
         if not (by_us or hide):
             return
     else:
-        hide = entry.hide_join if entry is not None else config.hide_join_messages
+        hide = entry is None or entry.hide_join
         if not hide:
             return
 
