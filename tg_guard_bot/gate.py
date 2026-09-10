@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import logging
 import time
+from collections import deque
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
@@ -21,6 +22,11 @@ log = logging.getLogger(__name__)
 # 136817688 (Channel_Bot) и 1087968824 (GroupAnonymousBot) отсекаются как боты, но
 # перечислены явно: их id встречаются в апдейтах связанной группы.
 SERVICE_USER_IDS = frozenset({777000, 136817688, 1087968824})
+
+# Сообщение может прийти боту раньше события о входе, поэтому свежие сообщения
+# держим в памяти: как только карантин открылся, всё написанное до него удаляется.
+RECENT_WINDOW_SECONDS = 30.0
+RECENT_LIMIT = 500
 
 
 def mention(user: User) -> str:
@@ -46,18 +52,52 @@ class Gate:
         self._config = config
         self._storage = storage
         self._defaults = DefaultPermissionsCache(bot)
+        self._recent: deque[tuple[float, int, int, int]] = deque()
 
     async def on_join(self, chat_id: int, user: User) -> None:
         if user.is_bot or user.id in SERVICE_USER_IDS or user.id < 0:
             return
 
-        if not await self._mute(chat_id, user.id):
-            return
-
+        # Запись раньше вызова Telegram: пока ограничение летит, второй рубеж уже
+        # знает про карантин и удаляет всё, что человек успеет написать.
         challenge = generate()
         await self._storage.put(chat_id, user.id, challenge.answer, self._config.captcha_timeout)
+
+        if not await self._mute(chat_id, user.id):
+            await self._storage.drop(chat_id, user.id)
+            return
+
+        await self._purge_recent(chat_id, user.id)
         await self._set_tag(chat_id, user.id, self._config.unverified_tag)
         await self._send_challenge(chat_id, user, challenge)
+
+    def remember(self, chat_id: int, user_id: int, message_id: int) -> None:
+        """Запомнить сообщение — карантин может открыться уже после него."""
+        now = time.time()
+        self._recent.append((now, chat_id, user_id, message_id))
+        self._forget_old(now)
+
+    def _forget_old(self, now: float) -> None:
+        while self._recent and (
+            now - self._recent[0][0] > RECENT_WINDOW_SECONDS or len(self._recent) > RECENT_LIMIT
+        ):
+            self._recent.popleft()
+
+    async def _purge_recent(self, chat_id: int, user_id: int) -> int:
+        """Удалить всё, что человек написал до открытия карантина."""
+        self._forget_old(time.time())
+        mine = [entry for entry in self._recent if entry[1] == chat_id and entry[2] == user_id]
+        if not mine:
+            return 0
+
+        self._recent = deque(entry for entry in self._recent if entry not in mine)
+        for _, _, _, message_id in mine:
+            try:
+                await self._bot.delete_message(chat_id=chat_id, message_id=message_id)
+            except TelegramAPIError as error:
+                log.debug("не удалось убрать сообщение %s: %s", message_id, error)
+        log.info("убрано до капчи: %s сообщений от %s в %s", len(mine), user_id, chat_id)
+        return len(mine)
 
     async def on_answer(self, chat_id: int, user: User, option: int) -> tuple[bool, str]:
         """Возвращает (закрыт ли вопрос, текст для всплывающего ответа)."""

@@ -48,14 +48,16 @@ async def hide_service_notice(
 
 @router.message(F.chat.type.in_(GROUPS))
 async def drop_unverified(message: Message, gate: Gate, registry: Registry) -> None:
-    """Второй рубеж: вход и первое сообщение приходят почти одновременно,
-    ограничение может не успеть примениться."""
+    """Второй рубеж: у кого открыта капча, у того сообщения удаляются. Остальные
+    запоминаются на полминуты — карантин может открыться уже после сообщения."""
     if not await registry.allows(message.chat.id):
         return
     if message.is_automatic_forward or message.sender_chat is not None:
         return
     if message.from_user is None or message.from_user.is_bot:
         return
+
+    gate.remember(message.chat.id, message.from_user.id, message.message_id)
     if not await gate.is_pending(message.chat.id, message.from_user.id):
         return
 

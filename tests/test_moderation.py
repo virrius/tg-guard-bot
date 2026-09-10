@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from aiogram.enums import ChatMemberStatus, ChatType
+from aiogram.exceptions import TelegramForbiddenError
 from aiogram.types import User
 
 from tg_guard_bot.gate import Gate
@@ -27,7 +28,9 @@ class FakeMessage:
         chat_id: int = CHAT_ID,
         left_chat_member: User | None = None,
         new_chat_members: list[User] | None = None,
+        message_id: int = 1,
     ) -> None:
+        self.message_id = message_id
         self.chat = SimpleNamespace(id=chat_id, type=ChatType.SUPERGROUP)
         self.from_user = from_user
         self.sender_chat = sender_chat
@@ -208,3 +211,62 @@ async def test_join_notice_follows_the_setting(guard) -> None:
     kept = FakeMessage(from_user=newcomer, new_chat_members=[newcomer])
     await hide_service_notice(kept, bot, registry, make_config(Path("unused")))
     assert kept.deleted is False
+
+
+@pytest.mark.asyncio
+async def test_message_written_before_the_quarantine_is_purged(guard) -> None:
+    """Сообщение может дойти до бота раньше события о входе."""
+    gate, bot, storage, registry = guard
+    early = FakeMessage(from_user=user(), message_id=555)
+
+    await drop_unverified(early, gate, registry)
+    assert early.deleted is False
+
+    await gate.on_join(CHAT_ID, user())
+
+    purged = [kwargs for name, kwargs in bot.calls if name == "delete_message"]
+    assert purged and purged[0]["message_id"] == 555
+    assert await storage.get(CHAT_ID, 777) is not None
+
+
+@pytest.mark.asyncio
+async def test_quarantine_appears_before_the_restriction_call(guard) -> None:
+    """Пока вызов ограничения летит, второй рубеж уже должен знать про карантин."""
+    gate, bot, storage, registry = guard
+    seen: list[bool] = []
+
+    original = bot.restrict_chat_member
+
+    async def slow_restrict(**kwargs: object) -> bool:
+        seen.append(await storage.get(CHAT_ID, 777) is not None)
+        return await original(**kwargs)
+
+    bot.restrict_chat_member = slow_restrict  # type: ignore[method-assign]
+    await gate.on_join(CHAT_ID, user())
+
+    assert seen and seen[0] is True
+
+
+@pytest.mark.asyncio
+async def test_failed_restriction_leaves_no_quarantine(guard) -> None:
+    gate, bot, storage, registry = guard
+
+    async def refuse(**kwargs: object) -> bool:
+        raise TelegramForbiddenError(method=None, message="нет прав")
+
+    bot.restrict_chat_member = refuse  # type: ignore[method-assign]
+    await gate.on_join(CHAT_ID, user())
+
+    assert await storage.get(CHAT_ID, 777) is None
+    assert "send_message" not in bot.names()
+
+
+@pytest.mark.asyncio
+async def test_old_messages_are_forgotten(guard) -> None:
+    gate, bot, _, registry = guard
+    gate.remember(CHAT_ID, 777, 900)
+    gate._recent[0] = (gate._recent[0][0] - 3600, CHAT_ID, 777, 900)
+
+    await gate.on_join(CHAT_ID, user())
+
+    assert [k for n, k in bot.calls if n == "delete_message"] == []
