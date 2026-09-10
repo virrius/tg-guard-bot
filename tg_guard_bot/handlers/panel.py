@@ -118,9 +118,14 @@ async def on_bot_membership(event: ChatMemberUpdated, bot: Bot, registry: Regist
     if status not in PRESENT:
         return
 
+    # Добавление и выдача прав — два разных апдейта, письмо должно быть одно.
+    known = await registry.entry(event.chat.id) is not None
     entry = await registry.remember(
         event.chat.id, event.chat.title or "", actor.id if actor else None
     )
+    if known:
+        return
+
     log.info("группа подключена: %s (%s)", entry.chat_id, _title(entry))
     await _greet(bot, registry, entry, actor)
 

@@ -340,3 +340,15 @@ async def test_quarantine_expired_during_downtime_is_dropped_without_a_strike(en
     assert await env.storage.get(CHAT_ID, 777) is None
     assert await env.storage.strikes(CHAT_ID, 777) == 0
     assert env.bot.calls == []
+
+
+@pytest.mark.asyncio
+async def test_add_then_promote_greets_once(env) -> None:
+    """Добавление и выдача прав приходят двумя апдейтами."""
+    await on_bot_membership(FakeMembership(ChatMemberStatus.MEMBER), env.bot, env.registry)
+    await on_bot_membership(
+        FakeMembership(ChatMemberStatus.ADMINISTRATOR), env.bot, env.registry
+    )
+
+    greetings = [k for n, k in env.bot.calls if n == "send_message"]
+    assert len(greetings) == 1
