@@ -1,2 +1,0 @@
--r requirements.txt
-telethon>=1.44,<2
