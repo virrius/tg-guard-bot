@@ -84,13 +84,6 @@ def _notice_buttons(entry: ChatEntry) -> list[InlineKeyboardButton]:
     ]
 
 
-def _refresh() -> InlineKeyboardButton:
-    return InlineKeyboardButton(
-        text="\U0001f504 Обновить",
-        callback_data=PanelCB(action="refresh", chat_id=0).pack(),
-    )
-
-
 async def _describe(registry: Registry, entry: ChatEntry) -> str:
     rights = await registry.rights(entry.chat_id)
     return (
@@ -110,7 +103,6 @@ async def render(registry: Registry, user_id: int) -> tuple[str, InlineKeyboardM
         blocks.append(await _describe(registry, entry))
         builder.row(_button(entry))
         builder.row(*_notice_buttons(entry))
-    builder.row(_refresh())
     return "\n\n".join(blocks), builder.as_markup()
 
 
@@ -166,11 +158,6 @@ async def private_panel(message: Message, registry: Registry) -> None:
 async def on_panel_action(
     query: CallbackQuery, callback_data: PanelCB, registry: Registry, gate: Gate
 ) -> None:
-    if callback_data.action == "refresh":
-        await _redraw(query, registry)
-        await query.answer("Обновлено.")
-        return
-
     if not await registry.may_manage(callback_data.chat_id, query.from_user.id):
         await query.answer("Нужны права администратора в этой группе.", show_alert=True)
         return
