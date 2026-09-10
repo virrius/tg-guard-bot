@@ -60,6 +60,10 @@ async def run(config: Config) -> None:
 
     await _publish_commands(bot)
 
+    forgotten = await dispatcher["gate"].forget_expired()
+    if forgotten:
+        log.info("карантинов снято без провала после простоя: %s", forgotten)
+
     sweeper = asyncio.create_task(_sweeper(dispatcher["gate"]))
     try:
         await dispatcher.start_polling(

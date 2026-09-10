@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 from aiogram import Router
 from aiogram.enums import ChatMemberStatus, ChatType
@@ -17,12 +18,21 @@ from ..registry import Registry
 log = logging.getLogger(__name__)
 router = Router(name="membership")
 
+# Событие о входе, накопившееся за простой, капчу не поднимает: показывать её
+# человеку, который уже час сидит в чате, поздно и незачем.
+STARTED_AT = datetime.now(timezone.utc)
+
 _GROUPS = {ChatType.GROUP, ChatType.SUPERGROUP}
 _PRIVILEGED = {ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.CREATOR}
 
 
 async def _watched(event: ChatMemberUpdated, registry: Registry) -> bool:
     return event.chat.type in _GROUPS and await registry.allows(event.chat.id)
+
+
+def _fresh(event: ChatMemberUpdated) -> bool:
+    date = getattr(event, "date", None)
+    return date is None or date >= STARTED_AT
 
 
 def _joined(member: object) -> bool:
@@ -38,6 +48,9 @@ async def on_join(event: ChatMemberUpdated, gate: Gate, registry: Registry) -> N
     if not await _watched(event, registry):
         return
     if not _joined(event.new_chat_member):
+        return
+    if not _fresh(event):
+        log.info("вход %s в %s старше запуска — пропускаем", event.new_chat_member.user.id, event.chat.id)
         return
 
     await registry.remember(event.chat.id, event.chat.title or "")

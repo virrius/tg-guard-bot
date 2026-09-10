@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -291,3 +292,51 @@ async def test_first_newcomer_registers_the_group(env) -> None:
     entry = await env.registry.entry(CHAT_ID)
     assert entry is not None and entry.title == "Комментарии"
     assert await env.storage.get(CHAT_ID, 777) is not None
+
+
+@pytest.mark.asyncio
+async def test_join_from_downtime_does_not_raise_a_captcha(env) -> None:
+    """Апдейт, накопившийся за простой, приходит с датой раньше запуска."""
+    from tg_guard_bot.handlers.membership import on_join
+
+    event = SimpleNamespace(
+        chat=SimpleNamespace(id=CHAT_ID, type=ChatType.SUPERGROUP, title="Комментарии"),
+        new_chat_member=SimpleNamespace(status=ChatMemberStatus.MEMBER, user=user()),
+        date=datetime.now(timezone.utc) - timedelta(hours=2),
+    )
+
+    await on_join(event, env.gate, env.registry)
+
+    assert await env.storage.get(CHAT_ID, 777) is None
+    assert env.bot.calls == []
+
+
+@pytest.mark.asyncio
+async def test_fresh_join_still_raises_a_captcha(env) -> None:
+    from tg_guard_bot.handlers.membership import on_join
+
+    event = SimpleNamespace(
+        chat=SimpleNamespace(id=CHAT_ID, type=ChatType.SUPERGROUP, title="Комментарии"),
+        new_chat_member=SimpleNamespace(status=ChatMemberStatus.MEMBER, user=user()),
+        date=datetime.now(timezone.utc) + timedelta(seconds=1),
+    )
+
+    await on_join(event, env.gate, env.registry)
+
+    assert await env.storage.get(CHAT_ID, 777) is not None
+
+
+@pytest.mark.asyncio
+async def test_quarantine_expired_during_downtime_is_dropped_without_a_strike(env) -> None:
+    await env.gate.on_join(CHAT_ID, user())
+    await env.storage.db.execute(
+        "UPDATE pending SET deadline_ts = 0 WHERE chat_id = ? AND user_id = ?", (CHAT_ID, 777)
+    )
+    await env.storage.db.commit()
+    env.bot.calls.clear()
+
+    assert await env.gate.forget_expired() == 1
+
+    assert await env.storage.get(CHAT_ID, 777) is None
+    assert await env.storage.strikes(CHAT_ID, 777) == 0
+    assert env.bot.calls == []

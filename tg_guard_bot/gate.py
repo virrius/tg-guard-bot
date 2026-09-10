@@ -146,6 +146,14 @@ class Gate:
             await self._restore(pending)
         return len(pendings)
 
+    async def forget_expired(self) -> int:
+        """Карантины, истёкшие за простой, не наказываем: человек не мог ответить,
+        а мьют Telegram снимет сам по страховочному сроку."""
+        expired = await self._storage.expired()
+        for pending in expired:
+            await self._storage.drop(pending.chat_id, pending.user_id)
+        return len(expired)
+
     async def sweep(self) -> None:
         for pending in await self._storage.expired():
             await self._fail(pending, reason="таймаут")
