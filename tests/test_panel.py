@@ -4,14 +4,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.enums import ChatMemberStatus, ChatType
 
 from tg_guard_bot.callback import PanelCB
 from tg_guard_bot.gate import Gate
 from tg_guard_bot.handlers.panel import (
     EMPTY_PANEL,
-    group_panel,
     on_bot_membership,
     on_panel_action,
     private_panel,
@@ -44,19 +42,6 @@ class FakeAnswerable:
 
     async def edit_text(self, text: str, **kwargs: object) -> None:
         self.texts.append(text)
-
-
-class FakeGroupMessage:
-    def __init__(self, *, sender_chat_id: int | None = None, user_id: int = ADDER_ID) -> None:
-        self.chat = SimpleNamespace(id=CHAT_ID, type=ChatType.SUPERGROUP, title="Комментарии")
-        self.from_user = SimpleNamespace(id=user_id, is_bot=False)
-        self.sender_chat = (
-            None if sender_chat_id is None else SimpleNamespace(id=sender_chat_id)
-        )
-        self.replies: list[str] = []
-
-    async def reply(self, text: str, **kwargs: object) -> None:
-        self.replies.append(text)
 
 
 class FakeQuery:
@@ -257,54 +242,6 @@ async def test_re_adding_the_bot_keeps_the_switch_off(env) -> None:
 
 
 @pytest.mark.asyncio
-async def test_anonymous_owner_gets_the_group_panel(env) -> None:
-    """Анонимный админ пишет от имени группы — свой id в апдейт не попадает."""
-    message = FakeGroupMessage(sender_chat_id=CHAT_ID)
-
-    await group_panel(message, env.registry)
-
-    assert message.replies and "Комментарии" in message.replies[0]
-    assert await env.registry.entry(CHAT_ID) is not None
-
-
-@pytest.mark.asyncio
-async def test_post_on_behalf_of_another_chat_is_not_an_admin(env) -> None:
-    message = FakeGroupMessage(sender_chat_id=OTHER_CHAT_ID)
-
-    with pytest.raises(SkipHandler):
-        await group_panel(message, env.registry)
-
-    assert message.replies == []
-
-
-@pytest.mark.asyncio
-async def test_plain_member_does_not_swallow_the_command(env) -> None:
-    """Не-админу панель не отвечает и уступает следующему хендлеру."""
-    env.bot.members[STRANGER_ID] = SimpleNamespace(status=ChatMemberStatus.MEMBER)
-    message = FakeGroupMessage(user_id=STRANGER_ID)
-
-    with pytest.raises(SkipHandler):
-        await group_panel(message, env.registry)
-
-    assert message.replies == []
-
-
-@pytest.mark.asyncio
-async def test_anonymous_admin_may_press_panel_buttons(env) -> None:
-    from tg_guard_bot.registry import ANONYMOUS_ADMIN_ID
-
-    await env.registry.remember(CHAT_ID, "Комментарии")
-    query = FakeQuery(user_id=ANONYMOUS_ADMIN_ID, chat_type=ChatType.SUPERGROUP)
-
-    await on_panel_action(
-        query, PanelCB(action="toggle", chat_id=CHAT_ID), env.registry, env.gate
-    )
-
-    entry = await env.registry.entry(CHAT_ID)
-    assert entry is not None and entry.enabled is False
-
-
-@pytest.mark.asyncio
 async def test_returning_restricted_member_is_gated(env) -> None:
     """С прошлым ограничением Telegram отдаёт restricted, а не member."""
     from tg_guard_bot.handlers.membership import on_join
@@ -369,3 +306,20 @@ async def test_notice_flags_survive_re_adding_the_bot(env) -> None:
 
     entry = await env.registry.entry(CHAT_ID)
     assert entry is not None and entry.hide_leave is False
+
+
+@pytest.mark.asyncio
+async def test_first_newcomer_registers_the_group(env) -> None:
+    """Панели в группе нет, поэтому реестр наполняется на первом же входе."""
+    from tg_guard_bot.handlers.membership import on_join
+
+    event = SimpleNamespace(
+        chat=SimpleNamespace(id=CHAT_ID, type=ChatType.SUPERGROUP, title="Комментарии"),
+        new_chat_member=SimpleNamespace(status=ChatMemberStatus.MEMBER, user=user()),
+    )
+
+    await on_join(event, env.gate, env.registry)
+
+    entry = await env.registry.entry(CHAT_ID)
+    assert entry is not None and entry.title == "Комментарии"
+    assert await env.storage.get(CHAT_ID, 777) is not None

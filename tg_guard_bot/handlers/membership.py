@@ -40,6 +40,8 @@ async def on_join(event: ChatMemberUpdated, gate: Gate, registry: Registry) -> N
     if not _joined(event.new_chat_member):
         return
 
+    await registry.remember(event.chat.id, event.chat.title or "")
+
     user = event.new_chat_member.user
     log.info("вход: %s в %s", user.id, event.chat.id)
     await gate.on_join(event.chat.id, user)

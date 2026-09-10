@@ -14,9 +14,6 @@ log = logging.getLogger(__name__)
 
 ADMIN_STATUSES = frozenset({ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.CREATOR})
 
-# GroupAnonymousBot — от его имени приходят сообщения и нажатия анонимных админов.
-# Действовать от имени группы может только её админ, поэтому в своём чате он свой.
-ANONYMOUS_ADMIN_ID = 1087968824
 
 
 @dataclass(frozen=True)
@@ -93,7 +90,7 @@ class Registry:
         return allowed
 
     async def may_manage(self, chat_id: int, user_id: int) -> bool:
-        if self._config.owns(user_id) or user_id == ANONYMOUS_ADMIN_ID:
+        if self._config.owns(user_id):
             return True
         try:
             member = await self._bot.get_chat_member(chat_id=chat_id, user_id=user_id)

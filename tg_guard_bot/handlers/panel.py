@@ -4,7 +4,6 @@ import html
 import logging
 
 from aiogram import Bot, F, Router
-from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.enums import ChatMemberStatus, ChatType
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
@@ -116,13 +115,6 @@ async def render(registry: Registry, user_id: int) -> tuple[str, InlineKeyboardM
     return "\n\n".join(blocks), builder.as_markup()
 
 
-async def render_one(registry: Registry, entry: ChatEntry) -> tuple[str, InlineKeyboardMarkup]:
-    builder = InlineKeyboardBuilder()
-    builder.row(_button(entry))
-    builder.row(*_notice_buttons(entry))
-    return await _describe(registry, entry), builder.as_markup()
-
-
 @router.my_chat_member(F.chat.type.in_(GROUPS))
 async def on_bot_membership(
     event: ChatMemberUpdated, bot: Bot, registry: Registry, config: Config
@@ -178,34 +170,12 @@ async def private_panel(message: Message, registry: Registry) -> None:
     await message.answer(text, reply_markup=keyboard)
 
 
-async def _may_manage_here(message: Message, registry: Registry) -> bool:
-    """Анонимный админ приходит от имени группы, а не от своего id."""
-    if message.sender_chat is not None:
-        return message.sender_chat.id == message.chat.id
-    if message.from_user is None:
-        return False
-    return await registry.may_manage(message.chat.id, message.from_user.id)
-
-
-@router.message(Command("guard"), F.chat.type.in_(GROUPS))
-async def group_panel(message: Message, registry: Registry) -> None:
-    """Панель для одной группы — на случай, когда личка бота недоступна."""
-    if not await _may_manage_here(message, registry):
-        raise SkipHandler
-
-    entry = await registry.entry(message.chat.id)
-    if entry is None:
-        entry = await registry.remember(message.chat.id, message.chat.title or "")
-    text, keyboard = await render_one(registry, entry)
-    await message.reply(text, reply_markup=keyboard)
-
-
 @router.callback_query(PanelCB.filter())
 async def on_panel_action(
     query: CallbackQuery, callback_data: PanelCB, registry: Registry, gate: Gate
 ) -> None:
     if callback_data.action == "refresh":
-        await _redraw(query, registry, None)
+        await _redraw(query, registry)
         await query.answer("Обновлено.")
         return
 
@@ -221,7 +191,7 @@ async def on_panel_action(
     if callback_data.action in NOTICE_ACTIONS:
         value = not getattr(entry, callback_data.action)
         await registry.set_flag(entry.chat_id, callback_data.action, value)
-        await _redraw(query, registry, entry.chat_id)
+        await _redraw(query, registry)
         what = NOTICE_ACTIONS[callback_data.action]
         await query.answer(f"{what} {'скрыты' if value else 'видны'}.")
         return
@@ -230,27 +200,19 @@ async def on_panel_action(
     await registry.set_flag(entry.chat_id, "enabled", enabled)
     released = 0 if enabled else await gate.release_all(entry.chat_id)
 
-    await _redraw(query, registry, entry.chat_id)
+    await _redraw(query, registry)
     note = "Охрана включена." if enabled else "Охрана выключена."
     if released:
         note += f" Выпущено с капчи: {released}."
     await query.answer(note)
 
 
-async def _redraw(query: CallbackQuery, registry: Registry, chat_id: int | None) -> None:
+async def _redraw(query: CallbackQuery, registry: Registry) -> None:
     message = query.message
     if message is None:
         return
 
-    if message.chat.type == ChatType.PRIVATE or chat_id is None:
-        text, keyboard = await render(registry, query.from_user.id)
-    else:
-        entry = await registry.entry(chat_id)
-        if entry is None:
-            text, keyboard = "Группа больше не подключена.", None
-        else:
-            text, keyboard = await render_one(registry, entry)
-
+    text, keyboard = await render(registry, query.from_user.id)
     try:
         await message.edit_text(text, reply_markup=keyboard)
     except TelegramAPIError as error:
