@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS pending (
     deadline_ts          REAL    NOT NULL,
     ephemeral_message_id INTEGER,
     plain_message_id     INTEGER,
+    via_request          INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (chat_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS pending_deadline ON pending (deadline_ts);
@@ -51,6 +52,7 @@ class Pending:
     deadline_ts: float
     ephemeral_message_id: int | None
     plain_message_id: int | None
+    via_request: bool = False
 
 
 CHAT_FLAGS = ("enabled", "hide_join", "hide_leave")
@@ -91,6 +93,7 @@ def _row(row: aiosqlite.Row) -> Pending:
         deadline_ts=row["deadline_ts"],
         ephemeral_message_id=row["ephemeral_message_id"],
         plain_message_id=row["plain_message_id"],
+        via_request=bool(row["via_request"]),
     )
 
 
@@ -104,17 +107,21 @@ class Storage:
         self._db.row_factory = aiosqlite.Row
         await self._db.execute("PRAGMA journal_mode=WAL")
         await self._db.executescript(_SCHEMA)
-        await self._migrate_chats()
+        await self._migrate()
         await self._db.commit()
 
-    async def _migrate_chats(self) -> None:
-        """Базы, созданные до появления флагов, дополняем на месте."""
-        async with self._db.execute("PRAGMA table_info(chats)") as cursor:  # type: ignore[union-attr]
-            columns = {row["name"] for row in await cursor.fetchall()}
-        for column in ("hide_join", "hide_leave"):
+    async def _migrate(self) -> None:
+        """Базы, созданные до появления колонок, дополняем на месте."""
+        for table, column, default in (
+            ("chats", "hide_join", 1),
+            ("chats", "hide_leave", 1),
+            ("pending", "via_request", 0),
+        ):
+            async with self._db.execute(f"PRAGMA table_info({table})") as cursor:  # type: ignore[union-attr]
+                columns = {row["name"] for row in await cursor.fetchall()}
             if column not in columns:
                 await self._db.execute(  # type: ignore[union-attr]
-                    f"ALTER TABLE chats ADD COLUMN {column} INTEGER NOT NULL DEFAULT 1"
+                    f"ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT {default}"
                 )
 
     async def close(self) -> None:
@@ -128,7 +135,9 @@ class Storage:
             raise RuntimeError("Storage не открыт")
         return self._db
 
-    async def put(self, chat_id: int, user_id: int, answer: int, timeout: float) -> Pending:
+    async def put(
+        self, chat_id: int, user_id: int, answer: int, timeout: float, *, via_request: bool = False
+    ) -> Pending:
         now = time.time()
         pending = Pending(
             chat_id=chat_id,
@@ -139,13 +148,14 @@ class Storage:
             deadline_ts=now + timeout,
             ephemeral_message_id=None,
             plain_message_id=None,
+            via_request=via_request,
         )
         await self.db.execute(
             "INSERT OR REPLACE INTO pending "
             "(chat_id, user_id, answer, attempts, created_ts, deadline_ts,"
-            " ephemeral_message_id, plain_message_id) "
-            "VALUES (?, ?, ?, 0, ?, ?, NULL, NULL)",
-            (chat_id, user_id, answer, pending.created_ts, pending.deadline_ts),
+            " ephemeral_message_id, plain_message_id, via_request) "
+            "VALUES (?, ?, ?, 0, ?, ?, NULL, NULL, ?)",
+            (chat_id, user_id, answer, pending.created_ts, pending.deadline_ts, int(via_request)),
         )
         await self.db.commit()
         return pending

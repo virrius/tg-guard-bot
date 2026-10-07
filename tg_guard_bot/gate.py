@@ -32,6 +32,11 @@ RECENT_LIMIT = 500
 STRIKE_TTL_SECONDS = 7 * 24 * 3600
 MUTE_FALLBACK_SECONDS = 3600
 
+APPROVED = "Проверка пройдена, заявка одобрена. Можно писать."
+DECLINED = "Проверка не пройдена, заявка отклонена. Можно подать её снова."
+EXPIRED = "Время на ответ вышло, заявка отклонена. Можно подать её снова."
+BANNED = "Проверка не пройдена. Доступ в чат закрыт."
+
 
 def mention(user: User) -> str:
     return f'<a href="tg://user?id={user.id}">{html.escape(user.full_name)}</a>'
@@ -73,6 +78,31 @@ class Gate:
 
         await self._purge_recent(chat_id, user.id)
         await self._send_challenge(chat_id, user, challenge)
+
+    async def on_request(self, chat_id: int, title: str, user: User, user_chat_id: int) -> None:
+        """Заявка на вступление: капча уходит в личку, в чат человек ещё не попал."""
+        if user.is_bot or user.id in SERVICE_USER_IDS:
+            return
+
+        challenge = generate()
+        await self._storage.put(
+            chat_id, user.id, challenge.answer, self._config.captcha_timeout, via_request=True
+        )
+        text = self._challenge_text(
+            f"Заявка в «{html.escape(title)}». Чтобы её одобрили, ответьте на вопрос.", challenge
+        )
+        try:
+            message = await self._bot.send_message(
+                chat_id=user_chat_id,
+                text=text,
+                reply_markup=_keyboard(chat_id, user.id, challenge),
+            )
+        except TelegramAPIError as error:
+            log.warning("не удалось написать %s по заявке в %s: %s", user.id, chat_id, error)
+            await self._storage.drop(chat_id, user.id)
+            await self._decline(chat_id, user.id)
+            return
+        await self._storage.attach_message(chat_id, user.id, plain_message_id=message.message_id)
 
     def remember(self, chat_id: int, user_id: int, message_id: int) -> None:
         """Запомнить сообщение — карантин может открыться уже после него."""
@@ -117,6 +147,8 @@ class Gate:
             banned = await self._fail(pending, reason="исчерпаны попытки")
             if banned:
                 return True, "Проверка провалена окончательно. Доступ в чат закрыт."
+            if pending.via_request:
+                return True, "Проверка не пройдена. Можно подать заявку снова."
             return True, "Проверка не пройдена. Можно зайти заново и попробовать снова."
 
         return False, f"Неверно. Осталось попыток: {self._config.max_attempts - attempts}."
@@ -152,6 +184,9 @@ class Gate:
         expired = await self._storage.expired()
         for pending in expired:
             await self._storage.drop(pending.chat_id, pending.user_id)
+            if pending.via_request:
+                await self._cleanup_message(pending, EXPIRED)
+                await self._decline(pending.chat_id, pending.user_id)
         return len(expired)
 
     async def sweep(self) -> None:
@@ -163,9 +198,13 @@ class Gate:
         log.info("капча пройдена: %s в %s", user.id, pending.chat_id)
 
     async def _restore(self, pending: Pending) -> None:
-        await self._cleanup_message(pending)
+        await self._cleanup_message(pending, APPROVED)
         await self._storage.drop(pending.chat_id, pending.user_id)
         await self._storage.reset_strikes(pending.chat_id, pending.user_id)
+
+        if pending.via_request:
+            await self._approve(pending.chat_id, pending.user_id)
+            return
 
         permissions = await self._defaults.get(pending.chat_id)
         try:
@@ -184,13 +223,20 @@ class Gate:
 
     async def _fail(self, pending: Pending, *, reason: str) -> bool:
         """Возвращает True, если участник забанен насовсем."""
-        await self._cleanup_message(pending)
         await self._storage.drop(pending.chat_id, pending.user_id)
 
         strikes = await self._storage.add_strike(
             pending.chat_id, pending.user_id, STRIKE_TTL_SECONDS
         )
         banned = strikes >= self._config.ban_after_failures
+        if banned:
+            outcome = BANNED
+        else:
+            outcome = EXPIRED if reason == "таймаут" else DECLINED
+        await self._cleanup_message(pending, outcome)
+
+        if pending.via_request:
+            await self._decline(pending.chat_id, pending.user_id)
 
         if banned:
             await self._ban(pending.chat_id, pending.user_id)
@@ -199,7 +245,7 @@ class Gate:
                 f"Участник <code>{pending.user_id}</code> забанен в чате"
                 f" <code>{pending.chat_id}</code>: {strikes} проваленных проверок."
             )
-        else:
+        elif not pending.via_request:
             await self._kick(pending.chat_id, pending.user_id)
             await self._unmute(pending.chat_id, pending.user_id)
 
@@ -255,20 +301,37 @@ class Gate:
         except TelegramAPIError as error:
             log.warning("не удалось выгнать %s из %s: %s", user_id, chat_id, error)
 
+    async def _approve(self, chat_id: int, user_id: int) -> None:
+        try:
+            await self._bot.approve_chat_join_request(chat_id=chat_id, user_id=user_id)
+        except TelegramAPIError as error:
+            log.warning("не удалось одобрить заявку %s в %s: %s", user_id, chat_id, error)
+
+    async def _decline(self, chat_id: int, user_id: int) -> None:
+        try:
+            await self._bot.decline_chat_join_request(chat_id=chat_id, user_id=user_id)
+        except TelegramAPIError as error:
+            log.debug("не удалось отклонить заявку %s в %s: %s", user_id, chat_id, error)
+
     async def _ban(self, chat_id: int, user_id: int) -> None:
         try:
             await self._bot.ban_chat_member(chat_id=chat_id, user_id=user_id)
         except TelegramAPIError as error:
             log.warning("не удалось забанить %s в %s: %s", user_id, chat_id, error)
 
-    async def _send_challenge(self, chat_id: int, user: User, challenge: Challenge) -> None:
+    def _challenge_text(self, lead: str, challenge: Challenge) -> str:
         minutes = max(1, self._config.captcha_timeout // 60)
         attempts = self._config.max_attempts
         limit = "Ответ принимается с одной попытки." if attempts == 1 else f"Попыток: {attempts}."
-        text = (
-            f"{mention(user)}, добро пожаловать. Чтобы писать в чате, ответьте на вопрос.\n\n"
+        return (
+            f"{lead}\n\n"
             f"<b>{html.escape(challenge.question)}</b>\n\n"
             f"На ответ есть {minutes} мин. {limit}"
+        )
+
+    async def _send_challenge(self, chat_id: int, user: User, challenge: Challenge) -> None:
+        text = self._challenge_text(
+            f"{mention(user)}, добро пожаловать. Чтобы писать в чате, ответьте на вопрос.", challenge
         )
         keyboard = _keyboard(chat_id, user.id, challenge)
 
@@ -288,9 +351,21 @@ class Gate:
         else:
             await self._storage.attach_message(chat_id, user.id, ephemeral_message_id=ephemeral_id)
 
-    async def _cleanup_message(self, pending: Pending) -> None:
+    async def _cleanup_message(self, pending: Pending, outcome: str | None = None) -> None:
+        """Капчу в чате убираем, а в личке оставляем итог вместо кнопок."""
         try:
-            if pending.ephemeral_message_id is not None:
+            if pending.via_request:
+                if pending.plain_message_id is None:
+                    return
+                if outcome is None:
+                    await self._bot.delete_message(
+                        chat_id=pending.user_id, message_id=pending.plain_message_id
+                    )
+                else:
+                    await self._bot.edit_message_text(
+                        chat_id=pending.user_id, message_id=pending.plain_message_id, text=outcome
+                    )
+            elif pending.ephemeral_message_id is not None:
                 await self._bot.delete_ephemeral_message(
                     chat_id=pending.chat_id,
                     receiver_user_id=pending.user_id,

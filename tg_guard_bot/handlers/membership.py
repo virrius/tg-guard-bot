@@ -43,6 +43,14 @@ def _joined(member: object) -> bool:
     return status == ChatMemberStatus.RESTRICTED and bool(getattr(member, "is_member", False))
 
 
+def _via_request(event: ChatMemberUpdated) -> bool:
+    """Заявку одобрил админ или сам бот после капчи — второй раз не проверяем."""
+    link = getattr(event, "invite_link", None)
+    return bool(getattr(event, "via_join_request", False)) or bool(
+        link is not None and link.creates_join_request
+    )
+
+
 @router.chat_member(ChatMemberUpdatedFilter(JOIN_TRANSITION))
 async def on_join(event: ChatMemberUpdated, gate: Gate, registry: Registry) -> None:
     if not await _watched(event, registry):
@@ -56,6 +64,11 @@ async def on_join(event: ChatMemberUpdated, gate: Gate, registry: Registry) -> N
     await registry.remember(event.chat.id, event.chat.title or "")
 
     user = event.new_chat_member.user
+    if _via_request(event):
+        log.info("вход по одобренной заявке: %s в %s", user.id, event.chat.id)
+        await gate.on_verified_elsewhere(event.chat.id, user.id)
+        return
+
     log.info("вход: %s в %s", user.id, event.chat.id)
     await gate.on_join(event.chat.id, user)
 
