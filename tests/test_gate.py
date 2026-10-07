@@ -63,10 +63,6 @@ class FakeBot:
         self._record("delete_message", **kwargs)
         return True
 
-    async def edit_message_text(self, **kwargs: object) -> bool:
-        self._record("edit_message_text", **kwargs)
-        return True
-
     async def approve_chat_join_request(self, **kwargs: object) -> bool:
         self._record("approve_chat_join_request", **kwargs)
         return True

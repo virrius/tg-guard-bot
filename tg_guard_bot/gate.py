@@ -32,11 +32,6 @@ RECENT_LIMIT = 500
 STRIKE_TTL_SECONDS = 7 * 24 * 3600
 MUTE_FALLBACK_SECONDS = 3600
 
-APPROVED = "Проверка пройдена, заявка одобрена. Можно писать."
-DECLINED = "Проверка не пройдена, заявка отклонена. Можно подать её снова."
-EXPIRED = "Время на ответ вышло, заявка отклонена. Можно подать её снова."
-BANNED = "Проверка не пройдена. Доступ в чат закрыт."
-
 
 def mention(user: User) -> str:
     return f'<a href="tg://user?id={user.id}">{html.escape(user.full_name)}</a>'
@@ -187,7 +182,7 @@ class Gate:
         for pending in expired:
             await self._storage.drop(pending.chat_id, pending.user_id)
             if pending.via_request:
-                await self._cleanup_message(pending, EXPIRED)
+                await self._cleanup_message(pending)
                 await self._decline(pending.chat_id, pending.user_id)
         return len(expired)
 
@@ -200,7 +195,7 @@ class Gate:
         log.info("капча пройдена: %s в %s", user.id, pending.chat_id)
 
     async def _restore(self, pending: Pending) -> None:
-        await self._cleanup_message(pending, APPROVED)
+        await self._cleanup_message(pending)
         await self._storage.drop(pending.chat_id, pending.user_id)
         await self._storage.reset_strikes(pending.chat_id, pending.user_id)
 
@@ -225,17 +220,13 @@ class Gate:
 
     async def _fail(self, pending: Pending, *, reason: str) -> bool:
         """Возвращает True, если участник забанен насовсем."""
+        await self._cleanup_message(pending)
         await self._storage.drop(pending.chat_id, pending.user_id)
 
         strikes = await self._storage.add_strike(
             pending.chat_id, pending.user_id, STRIKE_TTL_SECONDS
         )
         banned = strikes >= self._config.ban_after_failures
-        if banned:
-            outcome = BANNED
-        else:
-            outcome = EXPIRED if reason == "таймаут" else DECLINED
-        await self._cleanup_message(pending, outcome)
 
         if pending.via_request:
             await self._decline(pending.chat_id, pending.user_id)
@@ -353,19 +344,13 @@ class Gate:
         else:
             await self._storage.attach_message(chat_id, user.id, ephemeral_message_id=ephemeral_id)
 
-    async def _cleanup_message(self, pending: Pending, outcome: str | None = None) -> None:
-        """Капчу в чате убираем, а в личке оставляем итог вместо кнопок."""
+    async def _cleanup_message(self, pending: Pending) -> None:
+        """Капча в личке — единственное сообщение бота там, без неё чат исчезает из списка."""
         try:
             if pending.via_request:
-                if pending.plain_message_id is None:
-                    return
-                if outcome is None:
+                if pending.plain_message_id is not None:
                     await self._bot.delete_message(
                         chat_id=pending.user_id, message_id=pending.plain_message_id
-                    )
-                else:
-                    await self._bot.edit_message_text(
-                        chat_id=pending.user_id, message_id=pending.plain_message_id, text=outcome
                     )
             elif pending.ephemeral_message_id is not None:
                 await self._bot.delete_ephemeral_message(

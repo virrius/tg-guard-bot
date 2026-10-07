@@ -8,7 +8,7 @@ import pytest
 from aiogram.enums import ChatMemberStatus, ChatType
 from aiogram.exceptions import TelegramForbiddenError
 
-from tg_guard_bot.gate import APPROVED, BANNED, DECLINED, EXPIRED, Gate
+from tg_guard_bot.gate import Gate
 from tg_guard_bot.handlers.membership import on_join
 from tg_guard_bot.storage import Storage
 from tests.test_gate import CHAT_ID, FakeBot, make_config, make_registry, user
@@ -29,8 +29,12 @@ async def request(guard: Gate, storage: Storage, user_id: int = 777):
     return await storage.get(CHAT_ID, user_id)
 
 
-def edits(bot: FakeBot) -> list[str]:
-    return [kwargs["text"] for name, kwargs in bot.calls if name == "edit_message_text"]
+def private_deletes(bot: FakeBot) -> list[int]:
+    return [
+        kwargs["message_id"]
+        for name, kwargs in bot.calls
+        if name == "delete_message" and kwargs["chat_id"] == 777
+    ]
 
 
 @pytest.mark.asyncio
@@ -57,7 +61,7 @@ async def test_correct_answer_approves_request(env) -> None:
     assert await storage.get(CHAT_ID, 777) is None
     assert "approve_chat_join_request" in bot.names()
     assert "restrict_chat_member" not in bot.names()
-    assert edits(bot) == [APPROVED]
+    assert private_deletes(bot) == [100]
 
 
 @pytest.mark.asyncio
@@ -71,7 +75,7 @@ async def test_wrong_answer_declines_without_kick(env) -> None:
     assert "decline_chat_join_request" in bot.names()
     assert "ban_chat_member" not in bot.names()
     assert await storage.strikes(CHAT_ID, 777) == 1
-    assert edits(bot) == [DECLINED]
+    assert private_deletes(bot) == [100]
 
 
 @pytest.mark.asyncio
@@ -83,7 +87,7 @@ async def test_third_failed_request_bans(env) -> None:
 
     assert bot.names().count("decline_chat_join_request") == 3
     assert bot.names().count("ban_chat_member") == 1
-    assert edits(bot)[-1] == BANNED
+    assert private_deletes(bot) == [100, 100, 100]
 
 
 @pytest.mark.asyncio
@@ -98,7 +102,7 @@ async def test_silent_request_is_declined_on_timeout(tmp_path: Path) -> None:
 
     assert await storage.get(CHAT_ID, 777) is None
     assert "decline_chat_join_request" in bot.names()
-    assert edits(bot) == [EXPIRED]
+    assert private_deletes(bot) == [100]
     await storage.close()
 
 
