@@ -159,6 +159,8 @@ class Gate:
             return
         await self._cleanup_message(pending)
         await self._storage.drop(chat_id, user_id)
+        # Ограничение переживает уход, и вернувшийся по заявке остался бы немым.
+        await self._unmute(chat_id, user_id)
 
     async def on_verified_elsewhere(self, chat_id: int, user_id: int) -> None:
         """Админ вручную разблокировал участника — снимаем карантин."""

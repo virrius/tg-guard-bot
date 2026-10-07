@@ -241,6 +241,18 @@ async def test_extra_attempts_are_configurable(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_leaving_during_captcha_lifts_the_mute(gate) -> None:
+    guard, bot, storage = gate
+    await guard.on_join(CHAT_ID, user())
+
+    await guard.on_leave(CHAT_ID, 777)
+
+    assert await storage.get(CHAT_ID, 777) is None
+    restore = [kwargs for name, kwargs in bot.calls if name == "restrict_chat_member"][-1]
+    assert restore["permissions"] is DEFAULT_PERMISSIONS
+
+
+@pytest.mark.asyncio
 async def test_sweep_kicks_expired(tmp_path: Path) -> None:
     storage = Storage(tmp_path / "sweep.sqlite3")
     await storage.open()
